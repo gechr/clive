@@ -4,12 +4,12 @@ module github.com/gechr/clive
 go 1.27.4
 
 require (
-	charm.land/lipgloss/v2 v2.1.0
+	charm.land/lipgloss/v2 v2.1.1
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/cli/go-gh/v2 v2.17.0
-	github.com/gechr/clog v0.17.7
-	github.com/gechr/gorules v0.0.4
-	github.com/gechr/x v0.7.0
+	github.com/gechr/clog v0.18.1
+	github.com/gechr/gorules v0.0.5
+	github.com/gechr/x v0.7.2
 	github.com/google/go-github/v88 v88.0.0
 	github.com/hashicorp/go-version v1.9.0
 	github.com/quasilyte/go-ruleguard/dsl v0.3.23
