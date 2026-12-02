@@ -137,7 +137,7 @@ func (i Info) PrintDetailed() {
 	if buildTime != "" {
 		val := buildTime
 		if t, err := time.Parse(time.RFC3339, buildTime); err == nil {
-			val = fmt.Sprintf("%s (%s)", buildTime, human.FormatTimeAgo(t))
+			val = fmt.Sprintf("%s (%s)", buildTime, human.FormatRelativeTime(t))
 		}
 		rows = append(rows, [2]string{"Built", val})
 	}
