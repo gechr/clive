@@ -34,26 +34,6 @@ func WithCacheDir(dir string) Option {
 	return func(c *checker) { c.cacheDir = dir }
 }
 
-// WithStampDir overrides the subdirectory of the cache dir holding the stamp
-// files (default "last-update"). An empty dir places them in the cache dir
-// itself.
-func WithStampDir(dir string) Option {
-	return func(c *checker) { c.stampDir = dir }
-}
-
-// WithStampNames overrides the refresh and notify stamp file names (defaults
-// "check" and "notify"). An empty name keeps its default.
-func WithStampNames(refresh, notify string) Option {
-	return func(c *checker) {
-		if refresh != "" {
-			c.refreshStamp = refresh
-		}
-		if notify != "" {
-			c.notifyStamp = notify
-		}
-	}
-}
-
 // WithChannel selects a release track and namespaces the cache for that track.
 // Switching tracks never compares the new track against another track's cached
 // ref; the new track starts stale and refreshes independently.
@@ -65,22 +45,6 @@ func WithChannel(name string) Option {
 // the orange lipgloss.Color(updateColor).
 func WithColor(c color.Color) Option {
 	return func(ck *checker) { ck.color = c }
-}
-
-// WithOutdatedHintSymbol overrides the glyph on the update hint (default 💡).
-func WithOutdatedHintSymbol(symbol string) Option {
-	return func(c *checker) {
-		c.hintOpts = append(c.hintOpts, updater.WithOutdatedHintSymbol(symbol))
-	}
-}
-
-// WithOutdatedHintCommand overrides the command the update hint tells the user
-// to run (default "<binary> update"). Use this for a tool whose self-update is
-// invoked differently, e.g. a flag-only grammar's "<binary> --self-update".
-func WithOutdatedHintCommand(command string) Option {
-	return func(c *checker) {
-		c.hintOpts = append(c.hintOpts, updater.WithOutdatedHintCommand(command))
-	}
 }
 
 // WithComparator overrides the decision that latest is an update over current.
@@ -117,16 +81,6 @@ func WithLatestFunc(fn LatestFunc) Option {
 	}
 }
 
-// WithReleaseFunc is [WithLatestFunc] for a lookup that also reports when the
-// latest ref was published, which [Require] measures its grace period from.
-func WithReleaseFunc(fn ReleaseFunc) Option {
-	return func(c *checker) {
-		if fn != nil {
-			c.latest = fn
-		}
-	}
-}
-
 // WithLatestURL reads the latest ref from a plain-text document at url - its
 // first line, trimmed - for a tool published to an artifact bucket or web server
 // rather than as readable tags. The response's Last-Modified header, when
@@ -151,6 +105,40 @@ func WithNotifyInterval(d time.Duration) Option {
 	return func(c *checker) { c.notifyInterval = d }
 }
 
+// WithOutdatedDeadlineMessage overrides the message template [Require] warns
+// with during the grace period (see [updater.DefaultOutdatedDeadlineMessage]),
+// with the same placeholders as [WithOutdatedHintMessage].
+func WithOutdatedDeadlineMessage(template string) Option {
+	return func(c *checker) {
+		c.hintOpts = append(c.hintOpts, updater.WithOutdatedDeadlineMessage(template))
+	}
+}
+
+// WithOutdatedHintCommand overrides the command the update hint tells the user
+// to run (default "<binary> update"). Use this for a tool whose self-update is
+// invoked differently, e.g. a flag-only grammar's "<binary> --self-update".
+func WithOutdatedHintCommand(command string) Option {
+	return func(c *checker) {
+		c.hintOpts = append(c.hintOpts, updater.WithOutdatedHintCommand(command))
+	}
+}
+
+// WithOutdatedHintMessage overrides the hint's message template (see
+// [updater.DefaultOutdatedHintMessage]): "{name}" expands to the display name and
+// "{command}" to the quoted self-update command.
+func WithOutdatedHintMessage(template string) Option {
+	return func(c *checker) {
+		c.hintOpts = append(c.hintOpts, updater.WithOutdatedHintMessage(template))
+	}
+}
+
+// WithOutdatedHintSymbol overrides the glyph on the update hint (default 💡).
+func WithOutdatedHintSymbol(symbol string) Option {
+	return func(c *checker) {
+		c.hintOpts = append(c.hintOpts, updater.WithOutdatedHintSymbol(symbol))
+	}
+}
+
 // WithRefDisplay overrides how refs render in the auto-printed hint and in
 // [Result] display fields. The default display is the raw ref unchanged.
 func WithRefDisplay(fn func(string) string) Option {
@@ -167,6 +155,36 @@ func WithRefDisplay(fn func(string) string) Option {
 // the latest ref is re-fetched, the other how often a pending update is printed.
 func WithRefreshInterval(d time.Duration) Option {
 	return func(c *checker) { c.refreshInterval = d }
+}
+
+// WithReleaseFunc is [WithLatestFunc] for a lookup that also reports when the
+// latest ref was published, which [Require] measures its grace period from.
+func WithReleaseFunc(fn ReleaseFunc) Option {
+	return func(c *checker) {
+		if fn != nil {
+			c.latest = fn
+		}
+	}
+}
+
+// WithStampDir overrides the subdirectory of the cache dir holding the stamp
+// files (default "last-update"). An empty dir places them in the cache dir
+// itself.
+func WithStampDir(dir string) Option {
+	return func(c *checker) { c.stampDir = dir }
+}
+
+// WithStampNames overrides the refresh and notify stamp file names (defaults
+// "check" and "notify"). An empty name keeps its default.
+func WithStampNames(refresh, notify string) Option {
+	return func(c *checker) {
+		if refresh != "" {
+			c.refreshStamp = refresh
+		}
+		if notify != "" {
+			c.notifyStamp = notify
+		}
+	}
 }
 
 // WithTransport sets the HTTP transport, the seam tests use to serve canned tag

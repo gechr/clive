@@ -36,6 +36,12 @@ func WithOnConflict(policy ConflictPolicy) Option {
 // that has moved to a new tap is not resolved from a stale one. Best-effort.
 func WithRemoveTaps(taps ...string) Option { return func(c *Config) { c.removeTaps = taps } }
 
+// WithResolveVersionFunc sets how the Homebrew-managed binary's version is
+// read; the zero value runs `<binary> version`.
+func WithResolveVersionFunc(fn ResolveVersionFunc) Option {
+	return func(c *Config) { c.versionResolver = fn }
+}
+
 // WithTap sets the "owner/name" tap hosting the formula; empty means a core
 // formula.
 func WithTap(tap string) Option { return func(c *Config) { c.tap = tap } }
@@ -43,9 +49,3 @@ func WithTap(tap string) Option { return func(c *Config) { c.tap = tap } }
 // WithTapURL sets the git remote for the tap, needed for a private tap brew
 // cannot resolve by name; empty lets brew resolve a public tap.
 func WithTapURL(url string) Option { return func(c *Config) { c.tapURL = url } }
-
-// WithResolveVersionFunc sets how the Homebrew-managed binary's version is
-// read; the zero value runs `<binary> version`.
-func WithResolveVersionFunc(fn ResolveVersionFunc) Option {
-	return func(c *Config) { c.versionResolver = fn }
-}
