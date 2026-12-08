@@ -3,6 +3,7 @@ package updater
 import (
 	"cmp"
 	"image/color"
+	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/gechr/clive/version"
@@ -75,21 +76,60 @@ func NewOutdatedHint(opts ...HintOption) OutdatedHint {
 // values here rather than via global clog styles, so a host's own field
 // formatting is never affected. installed and latest are already display-formatted.
 func (h OutdatedHint) Log(displayName, binaryName, installed, latest string) {
-	command := cmp.Or(h.command, binaryName+" update")
-	msg := displayName + " is outdated - run '" + command + "' to upgrade!"
+	h.event(installed, latest).
+		Msg(h.message(displayName+" is outdated - run ", h.Command(binaryName)))
+}
+
+// Command returns the self-update command the hint tells the user to run:
+// "<binary> update" unless overridden with [WithOutdatedHintCommand].
+func (h OutdatedHint) Command(binaryName string) string {
+	return cmp.Or(h.command, binaryName+" update")
+}
+
+// LogDeadline renders the hint for a tool that will refuse to run once
+// remaining elapses: the installed and latest fields of [OutdatedHint.Log], a
+// remaining duration field, and a coloured "<name> is outdated and will stop
+// running soon - run `<binary> update` to upgrade!" message.
+func (h OutdatedHint) LogDeadline(
+	displayName, binaryName, installed, latest string,
+	remaining time.Duration,
+) {
+	h.event(installed, latest).
+		Duration("remaining", remaining.Round(time.Minute)).
+		Msg(h.message(displayName+" is outdated and will stop running soon - run ", h.Command(binaryName)))
+}
+
+// message renders lead, the quoted command and " to upgrade!" in the accent
+// colour: the command bold and its quotes a dim variant of the accent. With
+// colours disabled it is plain text.
+func (h OutdatedHint) message(lead, command string) string {
+	const tail = " to upgrade!"
+	if clog.ColorsDisabled() {
+		return lead + "'" + command + "'" + tail
+	}
+	style := lipgloss.NewStyle().Foreground(h.accent)
+	quote := style.Faint(true).Render("'")
+	return style.Render(
+		lead,
+	) + quote + style.Bold(true).
+		Render(command) +
+		quote + style.Render(
+		tail,
+	)
+}
+
+// event starts the warning with the hint symbol and the installed (red) and
+// latest (green) version fields. The colours are applied to the values rather
+// than via global clog styles, so a host's own field formatting is unaffected.
+func (h OutdatedHint) event(installed, latest string) *clog.Event {
 	if !clog.ColorsDisabled() {
-		style := lipgloss.NewStyle().Foreground(h.accent)
-		msg = style.Render(displayName+" is outdated - run '") +
-			style.Bold(true).Render(command) +
-			style.Render("' to upgrade!")
 		installed = lipgloss.NewStyle().Foreground(h.installedColor).Render(installed)
 		latest = lipgloss.NewStyle().Foreground(h.latestColor).Render(latest)
 	}
-	clog.Warn().
+	return clog.Warn().
 		Symbol(h.symbol).
 		Str("installed", installed).
-		Str("latest", latest).
-		Msg(msg)
+		Str("latest", latest)
 }
 
 // HintFor logs the update hint for a tool, stripping a leading "v" and formatting

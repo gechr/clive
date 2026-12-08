@@ -56,8 +56,10 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/color"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -118,11 +120,52 @@ const (
 	// switch: "myapp" becomes "MYAPP_NO_UPDATE_CHECK".
 	envSuffix = "_NO_UPDATE_CHECK"
 
+	// allowOutdatedSuffix is appended to the upper-cased binary name to form the
+	// [Require] override: "myapp" becomes "MYAPP_ALLOW_OUTDATED".
+	allowOutdatedSuffix = "_ALLOW_OUTDATED"
+
+	// updateGraceSuffix is appended to the upper-cased binary name to form the
+	// [Require] grace override: "myapp" becomes "MYAPP_UPDATE_GRACE".
+	updateGraceSuffix = "_UPDATE_GRACE"
+
 	// updateColor is the orange (256-colour 208) accent for the update message.
 	updateColor = "208"
 )
 
 var refreshes = newRefreshTracker()
+
+// ErrOutdated is matched by every [*OutdatedError] via errors.Is.
+var ErrOutdated = errors.New("notify: build is outdated")
+
+// OutdatedError reports that [Require] refused to run a build whose pending
+// update has been available for longer than the grace period.
+type OutdatedError struct {
+	// Name is the tool's display name.
+	Name string
+	// Command is the self-update command the user should run.
+	Command string
+	// AllowEnv is the environment variable that permits running anyway.
+	AllowEnv string
+	// Installed and Latest are the display-formatted refs, without a leading "v".
+	Installed string
+	Latest    string
+	// Since is when the latest ref became available (see [Result.Since]).
+	Since time.Time
+	// Grace is the grace period that has elapsed since then.
+	Grace time.Duration
+}
+
+func (e *OutdatedError) Error() string {
+	return fmt.Sprintf(
+		"%s %s is outdated - run '%s' to upgrade to %s (or set %s=1 to run anyway)",
+		e.Name, e.Installed, e.Command, e.Latest, e.AllowEnv,
+	)
+}
+
+// Is reports whether target is [ErrOutdated].
+func (e *OutdatedError) Is(target error) bool {
+	return target == ErrOutdated
+}
 
 // Check serves an "update available" hint from the per-tool cache and, when that
 // cache is stale, refreshes it in the background for the next invocation. It
@@ -151,6 +194,12 @@ func Check(tool updater.Tool, opts ...Option) func() {
 
 // Result is the update verdict read from the notify cache.
 type Result struct {
+	// Published is when LatestRef was released, as reported by the lookup (see
+	// [Release]). It is zero when the lookup does not report publication times.
+	Published time.Time
+	// Seen is when this machine first cached LatestRef. It is zero until a
+	// refresh records it.
+	Seen time.Time
 	// CurrentRef is the running build's raw ref.
 	CurrentRef string
 	// LatestRef is the latest raw ref known for Track.
@@ -172,6 +221,23 @@ type Result struct {
 	CurrentDisplay string
 	// LatestDisplay is LatestRef after [WithRefDisplay].
 	LatestDisplay string
+}
+
+// Since is when the latest ref became available: the earlier of its
+// publication time, when the lookup reported one, and when this machine first
+// cached it. A publication time can precede first observation, but never moves
+// the baseline later: the ref was demonstrably available once seen, so a
+// publication time learned afterwards (say, a re-upload) cannot restart the
+// [Require] grace period. It is zero when neither is known.
+func (r Result) Since() time.Time {
+	switch {
+	case r.Published.IsZero():
+		return r.Seen
+	case r.Seen.IsZero() || r.Published.Before(r.Seen):
+		return r.Published
+	default:
+		return r.Seen
+	}
 }
 
 // Pending returns the cached update verdict without printing. The bool is
@@ -204,6 +270,101 @@ func Skip(tool updater.Tool, ref string, opts ...Option) error {
 	return c.saveStamp(st)
 }
 
+// Require is [Check] for a tool that refuses to run once it falls too far behind.
+// When an update is pending and has been available ([Result.Since]) for at
+// least grace, it returns an [*OutdatedError] instead of letting the command
+// run. Until then it warns before every command with the time remaining, in
+// place of the throttled hint. Both print whether or not stderr is a terminal,
+// since they report that the tool is about to stop working. A ref dismissed
+// with [Skip] only silences the passive hint: it is still enforced.
+//
+// grace is the tool's default. The per-tool MYAPP_UPDATE_GRACE (derived from
+// the binary name) overrides it with a Go duration such as "24h", so a user can
+// shorten, lengthen or - with a positive value - opt into enforcement for a
+// tool whose default is zero; "0" turns enforcement off. A malformed or negative
+// value is ignored in favour of the default. MYAPP_ALLOW_OUTDATED set to any
+// non-empty value - even "0" or "false" - downgrades the refusal to a warning,
+// and MYAPP_NO_UPDATE_CHECK disables the whole check, refusal included.
+//
+// A pending update whose availability time is not yet known falls back to the
+// passive hint, as does a non-positive grace. Like [Check], the verdict comes
+// from the cache and never blocks on the network, so the refusal takes effect
+// from the first invocation after a refresh learns of the update.
+//
+// The grace period is per release: it runs from when the latest ref became
+// available, not from when the installed build fell behind. A tool releasing
+// more often than its grace period can therefore keep an old installation
+// runnable indefinitely. Equally, a publication time can predate the release
+// becoming installable, so the grace period must cover any packaging delay.
+//
+// The returned flush function is never nil. Invoke it after the command
+// completes, as with [Check].
+func Require(tool updater.Tool, grace time.Duration, opts ...Option) (func(), error) {
+	c := newChecker(tool, opts...)
+	if os.Getenv(c.envVar()) != "" {
+		return func() {}, nil
+	}
+	return c.require(c.updateGrace(grace))
+}
+
+// updateGrace applies the MYAPP_UPDATE_GRACE override to the tool's default.
+// The value is never logged, only the variable name.
+func (c *checker) updateGrace(fallback time.Duration) time.Duration {
+	name := c.updateGraceEnvVar()
+	raw := os.Getenv(name)
+	if raw == "" {
+		return fallback
+	}
+	grace, err := time.ParseDuration(raw)
+	if err != nil || grace < 0 {
+		clog.Debug().Str("env", name).Msg("Ignoring invalid update grace override")
+		return fallback
+	}
+	return grace
+}
+
+// require implements [Require] once the kill switch has been checked.
+func (c *checker) require(grace time.Duration) (func(), error) {
+	flush := c.hint()
+	if !terminal.Is(os.Stderr) {
+		flush = func() {}
+	}
+	if grace <= 0 {
+		return flush, nil
+	}
+	// Dismissal only silences the passive hint, so enforcement consults the
+	// comparator verdict directly.
+	res, _ := c.pending()
+	since := res.Since()
+	if !res.LatestIsUpdate || since.IsZero() {
+		return flush, nil
+	}
+
+	noop := func() {}
+	installed, latest := c.hintRefs(res)
+	if remaining := since.Add(grace).Sub(c.now()); remaining > 0 {
+		c.hintStyle().
+			LogDeadline(c.tool.DisplayName(), c.tool.BinaryName(), installed, latest, remaining)
+		return noop, nil
+	}
+	if os.Getenv(c.allowOutdatedEnvVar()) != "" {
+		clog.Warn().
+			Str("installed", installed).
+			Str("latest", latest).
+			Msgf("Running an outdated %s because %s is set", c.tool.DisplayName(), c.allowOutdatedEnvVar())
+		return noop, nil
+	}
+	return noop, &OutdatedError{
+		Name:      c.tool.DisplayName(),
+		Command:   c.hintStyle().Command(c.tool.BinaryName()),
+		AllowEnv:  c.allowOutdatedEnvVar(),
+		Installed: version.RemovePrefix(res.CurrentDisplay),
+		Latest:    version.RemovePrefix(res.LatestDisplay),
+		Since:     since,
+		Grace:     grace,
+	}
+}
+
 // AwaitRefresh waits for in-flight background refreshes to finish, returning
 // true when there were none or all completed before timeout. It returns false
 // when timeout elapses, and never waits longer than timeout.
@@ -222,7 +383,8 @@ type checker struct {
 	refreshStamp    string
 	notifyStamp     string
 	color           color.Color
-	latest          LatestFunc
+	latest          ReleaseFunc
+	now             func() time.Time
 	comparator      func(current, latest string) bool
 	display         func(string) string
 	hintOpts        []updater.HintOption
@@ -230,13 +392,17 @@ type checker struct {
 	notifyInterval  time.Duration
 }
 
-// stamp is the structured cache file format.
+// stamp is the structured cache file format. Published is the lookup-reported
+// release time of Latest and Seen is when Latest was first cached; both are
+// omitted when unknown, so older readers ignore them.
 type stamp struct {
-	Version int    `json:"version"`
-	Track   string `json:"track"`
-	Latest  string `json:"latest"`
-	Skipped string `json:"skipped,omitempty"`
-	Failed  bool   `json:"failed,omitempty"`
+	Version   int       `json:"version"`
+	Track     string    `json:"track"`
+	Latest    string    `json:"latest"`
+	Published time.Time `json:"published,omitzero"`
+	Seen      time.Time `json:"seen,omitzero"`
+	Skipped   string    `json:"skipped,omitempty"`
+	Failed    bool      `json:"failed,omitempty"`
 }
 
 // newChecker builds a checker with real-run defaults, then applies opts.
@@ -251,6 +417,7 @@ func newChecker(tool updater.Tool, opts ...Option) *checker {
 		notifyStamp:  notifyStampName,
 		color:        lipgloss.Color(updateColor),
 		comparator:   newer,
+		now:          time.Now,
 		display: func(s string) string {
 			return s
 		},
@@ -259,8 +426,9 @@ func newChecker(tool updater.Tool, opts ...Option) *checker {
 	}
 	// Default to the tool's own latest-ref lookup, reading c.client at call time so
 	// a WithTransport seam still applies; WithLatestFunc replaces it wholesale.
-	c.latest = func(ctx context.Context) (string, error) {
-		return c.tool.LatestRef(ctx, c.client)
+	c.latest = func(ctx context.Context) (Release, error) {
+		ref, err := c.tool.LatestRef(ctx, c.client)
+		return Release{Ref: ref}, err
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -357,6 +525,8 @@ func (c *checker) pending() (Result, bool) {
 	}
 	res.LatestRef = st.Latest
 	res.LatestDisplay = c.display(st.Latest)
+	res.Published = st.Published
+	res.Seen = st.Seen
 	res.Failed = st.Failed
 	// A check that has never succeeded leaves Latest empty, so the failure case on
 	// a first run reports not-pending here regardless of res.Failed.
@@ -388,16 +558,38 @@ func (c *checker) refresh() {
 	}
 	st.Track = c.channel
 
-	latest, err := c.latest(ctx)
+	release, err := c.latest(ctx)
 	if err != nil {
 		clog.Debug().Err(err).Msg("Update check failed")
 		st.Failed = true
 		_ = c.saveStamp(st)
 		return
 	}
-	st.Latest = latest
-	st.Failed = false
+	c.record(&st, release)
 	_ = c.saveStamp(st)
+}
+
+// record stores release as the latest known ref. A new ref starts Seen afresh
+// and takes the lookup's publication time. The same ref keeps the earliest
+// publication time known for it, so a refresh without metadata or a re-upload
+// of the same release never restarts the [Require] grace period; Seen is only
+// filled in when an older cache lacks it.
+func (c *checker) record(st *stamp, release Release) {
+	if st.Latest != release.Ref {
+		st.Latest = release.Ref
+		st.Published = release.Published
+		st.Seen = c.now()
+		st.Failed = false
+		return
+	}
+	if st.Seen.IsZero() {
+		st.Seen = c.now()
+	}
+	if st.Published.IsZero() ||
+		(!release.Published.IsZero() && release.Published.Before(st.Published)) {
+		st.Published = release.Published
+	}
+	st.Failed = false
 }
 
 // readStamp returns the cached latest ref and when it was written. cached is
@@ -447,8 +639,7 @@ func (c *checker) writeStamp(latest string) {
 		st = stamp{Track: c.channel}
 	}
 	st.Track = c.channel
-	st.Latest = latest
-	st.Failed = false
+	c.record(&st, Release{Ref: latest})
 	_ = c.saveStamp(st)
 }
 
@@ -556,14 +747,30 @@ func (c *checker) envVar() string {
 	return strings.ToUpper(c.tool.BinaryName()) + envSuffix
 }
 
+// allowOutdatedEnvVar is the per-tool [Require] override, such as
+// "MYAPP_ALLOW_OUTDATED".
+func (c *checker) allowOutdatedEnvVar() string {
+	return strings.ToUpper(c.tool.BinaryName()) + allowOutdatedSuffix
+}
+
+// updateGraceEnvVar is the per-tool [Require] grace override, such as
+// "MYAPP_UPDATE_GRACE".
+func (c *checker) updateGraceEnvVar() string {
+	return strings.ToUpper(c.tool.BinaryName()) + updateGraceSuffix
+}
+
+// hintStyle builds the update hint with the checker's colour and options.
+func (c *checker) hintStyle() updater.OutdatedHint {
+	opts := append([]updater.HintOption{updater.WithOutdatedHintColor(c.color)}, c.hintOpts...)
+	return updater.NewOutdatedHint(opts...)
+}
+
 // printHint logs the one-line "update available" hint: the 💡 symbol, the
 // installed and latest refs as fields, and a coloured message whose
 // `<binary> update` command is bold.
 func (c *checker) printHint(res Result) {
 	installed, latest := c.hintRefs(res)
-	opts := append([]updater.HintOption{updater.WithOutdatedHintColor(c.color)}, c.hintOpts...)
-	updater.NewOutdatedHint(opts...).
-		Log(c.tool.DisplayName(), c.tool.BinaryName(), installed, latest)
+	c.hintStyle().Log(c.tool.DisplayName(), c.tool.BinaryName(), installed, latest)
 }
 
 // hintRefs returns the rendered installed/latest fields used by printHint, with a
@@ -600,4 +807,47 @@ func newer(current, latest string) bool {
 		cur = cur.Core()
 	}
 	return version.GreaterThan(lat, cur)
+}
+
+// maxLatestBody bounds how much of a [WithLatestURL] document is read: the ref
+// is its first line, so anything larger is not a version document.
+const maxLatestBody = 4 << 10
+
+// fetchLatestURL implements [WithLatestURL].
+func (c *checker) fetchLatestURL(
+	ctx context.Context,
+	url string,
+	header http.Header,
+) (Release, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return Release{}, fmt.Errorf("notify: create latest request: %w", err)
+	}
+	for key, values := range header {
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return Release{}, fmt.Errorf("notify: fetch latest: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Release{}, fmt.Errorf("notify: fetch latest: unexpected status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxLatestBody))
+	if err != nil {
+		return Release{}, fmt.Errorf("notify: read latest: %w", err)
+	}
+	line, _, _ := strings.Cut(string(body), "\n")
+	ref := strings.TrimSpace(line)
+	if ref == "" {
+		return Release{}, errors.New("notify: latest document is empty")
+	}
+	release := Release{Ref: ref}
+	if published, err := http.ParseTime(resp.Header.Get("Last-Modified")); err == nil {
+		release.Published = published.UTC()
+	}
+	return release, nil
 }

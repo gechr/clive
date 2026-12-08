@@ -12,7 +12,7 @@ Version detection, display, and update-check helpers for Go CLIs.
 | `clive/updater/brew`      | Self-update a CLI binary through Homebrew                      |
 | `clive/updater/goinstall` | Self-update a CLI binary through `go install`                  |
 | `clive/updater/github`    | Self-update a CLI binary from GitHub release assets            |
-| `clive/notify`            | Background update hints                                        |
+| `clive/notify`            | Background update hints and outdated-build refusal             |
 
 ## Installation
 

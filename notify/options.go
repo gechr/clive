@@ -18,6 +18,17 @@ type Option func(*checker)
 // and bounded by the same lookupTimeout as the default check.
 type LatestFunc func(ctx context.Context) (string, error)
 
+// Release is a latest-ref lookup result.
+type Release struct {
+	// Ref is the latest released ref, as for [LatestFunc].
+	Ref string
+	// Published is when Ref was released, or zero when unknown.
+	Published time.Time
+}
+
+// ReleaseFunc is a [LatestFunc] that also reports when the ref was published.
+type ReleaseFunc func(ctx context.Context) (Release, error)
+
 // WithCacheDir overrides the directory holding the cache file.
 func WithCacheDir(dir string) Option {
 	return func(c *checker) { c.cacheDir = dir }
@@ -93,11 +104,40 @@ func WithCurrentVersion(v string) Option {
 // the latest ref is the highest semver tag in the tool's GitHub repository
 // ([clive.Info.LatestTag]); a tool whose releases are not published as readable
 // GitHub tags - e.g. a private repo distributed from an artifact bucket -
-// supplies its own lookup here.
+// supplies its own lookup here. Use [WithReleaseFunc] for a lookup that also
+// knows when the ref was published.
 func WithLatestFunc(fn LatestFunc) Option {
 	return func(c *checker) {
 		if fn != nil {
+			c.latest = func(ctx context.Context) (Release, error) {
+				ref, err := fn(ctx)
+				return Release{Ref: ref}, err
+			}
+		}
+	}
+}
+
+// WithReleaseFunc is [WithLatestFunc] for a lookup that also reports when the
+// latest ref was published, which [Require] measures its grace period from.
+func WithReleaseFunc(fn ReleaseFunc) Option {
+	return func(c *checker) {
+		if fn != nil {
 			c.latest = fn
+		}
+	}
+}
+
+// WithLatestURL reads the latest ref from a plain-text document at url - its
+// first line, trimmed - for a tool published to an artifact bucket or web server
+// rather than as readable tags. The response's Last-Modified header, when
+// present, is the publication time [Require] measures its grace period from.
+// header is added to the request, e.g. a User-Agent the server requires; nil
+// sends none. The request uses the checker's HTTP client, so [WithTransport]
+// applies.
+func WithLatestURL(url string, header http.Header) Option {
+	return func(c *checker) {
+		c.latest = func(ctx context.Context) (Release, error) {
+			return c.fetchLatestURL(ctx, url, header)
 		}
 	}
 }

@@ -361,6 +361,7 @@ func TestPendingSharesHintVerdictAndFields(t *testing.T) {
 		WithCurrentVersion("v1.0.0"),
 		WithChannel("stable"),
 		WithRefDisplay(display),
+		fixedClock(published),
 	}
 	c := newChecker(cfg(), opts...)
 	c.writeStamp("v1.2.0")
@@ -372,6 +373,7 @@ func TestPendingSharesHintVerdictAndFields(t *testing.T) {
 	require.True(t, hint)
 	require.Equal(t, latest, res.LatestRef)
 	require.Equal(t, Result{
+		Seen:           published,
 		CurrentRef:     "v1.0.0",
 		LatestRef:      "v1.2.0",
 		LatestIsUpdate: true,
