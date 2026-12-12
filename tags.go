@@ -43,6 +43,7 @@ func (i Info) LatestTag(ctx context.Context, client *http.Client) (string, error
 		client = http.DefaultClient
 	}
 
+	//nolint:gosec // Builds an API URL, not a filesystem path.
 	endpoint, err := url.JoinPath(githubAPI, "repos", repo, "tags")
 	if err != nil {
 		return "", fmt.Errorf("clive: build tags URL: %w", err)

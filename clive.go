@@ -184,11 +184,13 @@ func (i Info) VersionURL(v string) string {
 	}
 
 	if hash := extractCommitHash(v); hash != "" {
+		//nolint:gosec // Builds a web link, not a filesystem path.
 		linkURL, _ := url.JoinPath("https://github.com", repo, "commit", hash)
 		return linkURL
 	}
 
 	if _, err := goversion.NewVersion(v); err == nil {
+		//nolint:gosec // Builds a web link, not a filesystem path.
 		linkURL, _ := url.JoinPath(
 			"https://github.com", repo, "releases", "tag", ver.AddPrefix(v),
 		)
